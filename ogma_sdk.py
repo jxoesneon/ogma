@@ -124,6 +124,132 @@ RETROSPECTIVE_MARKERS: List[str] = [
 ]
 
 
+MULTILINGUAL_MORALIZING: List[str] = [
+    "testimonio del poder de", "un testimonio de", "nos recuerda que", "témoignage du pouvoir de",
+    "cela nous rappelle que", "ein zeugnis der kraft von", "eine erinnerung daran", "真の力を物語",
+    "力量の证明", "힘의 증거",
+]
+MULTILINGUAL_OPENING: List[str] = [
+    "en el vertiginoso mundo digital de hoy", "en el mundo digital actual", "en el panorama digital actual",
+    "dans le monde numérique actuel", "dans le paysage numérique actuel", "in der heutigen schnelllebigen digitalen welt",
+    "in der digitalen landschaft von heute", "今日のデジタル世界では", "在当今的数字世界", "오늘날의 디지털 세계에서",
+    "en la era digital actual", "dans un monde en constante évolution",
+]
+MULTILINGUAL_CONCLUSION: List[str] = [
+    "en conclusión", "para resumir", "en resumen", "puntos clave", "en conclusion", "pour résumer",
+    "points clés", "zusammenfassend", "abschließend", "wichtigste erkenntnisse", "結論として", "要約すると",
+    "总之", "결론적으로",
+]
+MULTILINGUAL_HYPE: List[str] = [
+    "de vanguardia", "revolucionario", "revolucionaria", "innovador", "innovadora", "de última generación",
+    "révolutionnaire", "innovant", "innovante", "bahnbrechend", "revolutionär", "modernste",
+    "最先端", "革命性", "혁신적인",
+]
+MULTILINGUAL_HEDGING: List[str] = [
+    "es importante señalar que", "es importante destacar que", "cabe destacar que", "il est important de noter que",
+    "il convient de noter que", "es ist wichtig zu beachten", "wichtig zu beachten ist", "注目すべきは",
+    "需要注意的是", "주목할 점은", "vale la pena señalar que", "il faut noter que",
+]
+MULTILINGUAL_CONTRASTIVE: List[str] = [
+    "no se trata solo de", "no es solo", "no solamente", "ne consiste pas seulement", "ne se limite pas à",
+    "nicht nur um", "nicht bloß", "だけでなく", "不仅仅是", "단순히", "más que", "plutôt que",
+]
+MULTILINGUAL_RETROSPECTIVE: List[str] = [
+    "finalmente encontró la paz", "por fin encontró la paz", "trouva enfin la paix", "fand schließlich frieden",
+    "最終的に平和を見つけ", "终于找到了平静", "마침내 평화를 찾", "hizo las paces con el pasado",
+]
+MULTILINGUAL_EMOTION: List[str] = [
+    "miedo", "aliviado", "aliviada", "enfadado", "enfadada", "ansioso", "ansiosa", "peur", "soulagé",
+    "soulagée", "en colère", "anxieux", "angst", "erleichtert", "wütend", "besorgt", "怖い", "怒った",
+]
+
+
+def _unicode_words(text: str) -> List[str]:
+    return re.findall(r"[^\W_]+", text.lower(), flags=re.UNICODE)
+
+
+def _count_stopwords(words: List[str], stopwords: Tuple[str, ...]) -> int:
+    stop = set(stopwords)
+    return sum(1 for word in words if word in stop)
+
+
+def _language_hint(text: str) -> str:
+    kana = sum(1 for c in text if "\u3040" <= c <= "\u30ff")
+    hangul = sum(1 for c in text if "\uac00" <= c <= "\ud7af")
+    han = sum(1 for c in text if "\u4e00" <= c <= "\u9fff")
+    latin_non_ascii = sum(1 for c in text if "\u00c0" <= c <= "\u024f")
+    if kana >= 2:
+        return "japanese"
+    if hangul >= 2:
+        return "korean"
+    if han >= 2:
+        return "chinese"
+    words = _unicode_words(text)
+    english = _count_stopwords(words, ("the", "and", "is", "are", "we", "you", "it", "in", "of", "to", "that", "with", "for", "on", "as", "was", "were", "this", "these", "those"))
+    scores = {
+        "spanish": _count_stopwords(words, ("el", "la", "los", "las", "de", "que", "y", "en", "por", "para", "con", "una", "un", "es", "como", "pero", "porque", "tenemos", "hemos", "ayer", "hoy", "muy")),
+        "french": _count_stopwords(words, ("le", "la", "les", "des", "de", "et", "est", "nous", "vous", "il", "elle", "dans", "pour", "avec", "une", "un", "hier", "avant", "faut", "équipe", "quipe")),
+        "german": _count_stopwords(words, ("der", "die", "das", "und", "wir", "haben", "bitte", "im", "in", "vor", "dem", "den", "mit", "nicht", "ist", "noch", "einmal", "letzte", "woche", "um", "zu")),
+    }
+    best_lang, best_score = max(scores.items(), key=lambda item: item[1])
+    if best_score >= 2 and best_score > english:
+        return best_lang
+    if english > 0:
+        return "english"
+    return "other" if latin_non_ascii else "unknown"
+
+
+def _split_sentences(text: str) -> List[str]:
+    return [part.strip() for part in re.split(r"[.!?。！？]+", text) if part.strip()]
+
+
+def _sentence_length_units(sentence: str) -> float:
+    whitespace_words = len(sentence.split())
+    if whitespace_words > 1:
+        return float(whitespace_words)
+    return float(max(1, sum(1 for c in sentence if c.isalnum())))
+
+
+def _structural_stats(text: str) -> Dict[str, float]:
+    words = _unicode_words(text)
+    word_count = len(words)
+    unique_ratio = len(set(words)) / max(1, word_count)
+    sentences = _split_sentences(text)
+    stems: Dict[str, int] = {}
+    for sentence in sentences:
+        stem = " ".join(_unicode_words(sentence)[:3])
+        if stem:
+            stems[stem] = stems.get(stem, 0) + 1
+    repeated_stem_ratio = (max(stems.values()) / len(sentences)) if len(sentences) >= 3 and stems else 0.0
+    punctuation_variety = len(set(c for c in text if c in "?!:;()\"“”「」—–。、"))
+    numeric_token_count = sum(1 for word in words if any(c.isdigit() for c in word))
+    return {
+        "word_count": float(word_count),
+        "unique_ratio": unique_ratio,
+        "repeated_stem_ratio": repeated_stem_ratio,
+        "punctuation_variety": float(punctuation_variety),
+        "numeric_token_count": float(numeric_token_count),
+        "sentence_count": float(len(sentences)),
+    }
+
+
+def _domain_dimension_weight(domain: str, idx: int) -> float:
+    dom = domain.lower()
+    if dom == "fiction":
+        if idx <= 17:
+            return 1.35
+        if 20 <= idx <= 28:
+            return 0.60
+        return 1.08 if idx == 29 else 1.0
+    if dom == "expository":
+        if idx <= 17:
+            return 0.65
+        if 20 <= idx <= 28:
+            return 1.40
+        return 1.05 if idx == 29 else 1.0
+    return 1.0
+
+
 class SpanDiagnostic:
     def __init__(self, feature_code: str, byte_start: int, byte_end: int, matched_span: str, directive: str) -> None:
         self.feature_code = feature_code
@@ -306,19 +432,44 @@ class OgmaEngine:
     @staticmethod
     def detect_domain(text: str) -> str:
         low = text.lower()
-        quote_chars = text.count('"') + text.count("\u201c")
-        fic_hits = sum(1 for k in ("she ", "he ", "whispered", "stared", "corridor", "shadow") if k in low) + (2 if quote_chars >= 4 else 0)
-        exp_hits = sum(1 for k in ("https://", "guide", "architecture", "deployment", "takeaways", "conclusion", "system", "benchmark") if k in low)
+        words = _unicode_words(text)
+        word_count = max(1, len(words))
+        lang = _language_hint(text)
+        fic_hits = sum(1 for k in ("whispered", "stared", "corridor", "shadow", "murmured", "cried") if k in low)
+        if lang == "english":
+            fic_hits += sum(1 for pronoun in ("she", "he", "her", "his") if pronoun in words)
+        fic_hits += 2 * sum(1 for k in ("susurró", "susurro", "chuchota", "flüsterte", "囁", "低声", "속삭") if k in low)
+        quote_chars = sum(1 for c in text if c in '"“”「」')
+        quote_density = quote_chars / max(1, len(text))
+        if quote_chars >= 4 and lang == "english":
+            fic_hits += 2
+        elif quote_chars >= 4 and quote_density >= 0.025 and fic_hits > 0:
+            fic_hits += 1
+
+        exp_hits = sum(1 for k in (
+            "https://", "http://", "guide", "architecture", "deployment", "takeaways", "conclusion", "system", "benchmark",
+            "guía", "arquitectura", "despliegue", "conclusión", "sistema", "servicio", "cliente", "equipo", "producción", "registros",
+            "déploiement", "système", "service", "client", "équipe", "production", "journaux", "rapport",
+            "architektur", "bereitstellung", "dienst", "kunde", "team", "produktion", "protokoll", "bericht", "termin", "konfiguration",
+            "会議", "設定", "確認", "報告", "サービス", "システム", "系统", "部署", "报告", "服务", "시스템", "배포", "보고", "서비스",
+        ) if k in low)
+        if any(c.isdigit() for c in text):
+            exp_hits += 1
+        non_english = lang not in ("english", "unknown")
+        if non_english and fic_hits == 0:
+            return "expository"
+        if non_english and quote_chars < 4 and fic_hits <= 1:
+            return "expository"
         if fic_hits > 0 and exp_hits > 0 and abs(fic_hits - exp_hits) <= 2:
             return "hybrid"
-        return "fiction" if fic_hits > exp_hits else "expository"
+        return "fiction" if fic_hits > exp_hits and fic_hits >= max(1.0, word_count / 30.0) else "expository"
 
     @staticmethod
     def _sentence_fano_factor(text: str) -> float:
-        sents = [s.strip() for s in re.split(r"[.!?]+", text) if s.strip()]
+        sents = _split_sentences(text)
         if len(sents) < 2:
             return 1.2
-        lengths = [float(max(1, len(s.split()))) for s in sents]
+        lengths = [_sentence_length_units(s) for s in sents]
         mean_l = sum(lengths) / len(lengths)
         var_l = sum((l - mean_l) ** 2 for l in lengths) / len(lengths)
         return var_l / max(1.0, mean_l)
@@ -341,20 +492,34 @@ class OgmaEngine:
         som_hits = count_and_log([k for k, _ in SOMATIC_REPLACEMENTS], "NAR_SOM_001", "Replace somatic cliche with direct emotion label")
         olf_hits = count_and_log([k for k, _ in OLFACTORY_REPLACEMENTS], "NAR_SOM_002", "Replace olfactory cliche with concrete action")
         emo_hits = sum(1 for k in ("afraid", "relieved", "panicked", "angry", "anxious", "dread", "ashamed", "furious") if k in low)
+        emo_hits += sum(1 for k in MULTILINGUAL_EMOTION if k in low)
         mor_hits = count_and_log(MORALIZING_MARKERS, "NAR_SIT_004", "Prune explicit narratorial moralizing")
+        mor_hits += count_and_log(MULTILINGUAL_MORALIZING, "NAR_SIT_004", "Prune explicit narratorial moralizing")
         pat_hits = count_and_log([k for k, _ in PATHETIC_REPLACEMENTS], "NAR_SET_017", "Invert pathetic fallacy setting")
         cnt_hits = count_and_log([k.strip() for k, _ in CONTRASTIVE_PATTERNS[:3]], "SYN_CNT_001", "Collapse contrastive 'Not X, But Y' syntax")
+        cnt_hits += count_and_log(MULTILINGUAL_CONTRASTIVE, "SYN_CNT_001", "Collapse contrastive 'Not X, But Y' syntax")
         open_hits = count_and_log(OPENING_CLICHES, "STR_FLW_005", "Trim throat-clearing opening framing")
+        open_hits += count_and_log(MULTILINGUAL_OPENING, "STR_FLW_005", "Trim throat-clearing opening framing")
         conc_hits = count_and_log(CONCLUSION_PREFIXES, "STR_STG_008", "Sever restated thesis or summary conclusion")
+        conc_hits += count_and_log(MULTILINGUAL_CONCLUSION, "STR_STG_008", "Sever restated thesis or summary conclusion")
         hype_hits = count_and_log([k for k, _ in HYPE_REPLACEMENTS], "TIM_CUE_011", "Strip unanchored freshness hype or archetype")
+        hype_hits += count_and_log(MULTILINGUAL_HYPE, "TIM_CUE_011", "Strip unanchored freshness hype or archetype")
         hedge_hits = count_and_log(HEDGING_MARKERS, "VOC_CRD_001", "Eliminate institutional hedging")
+        hedge_hits += count_and_log(MULTILINGUAL_HEDGING, "VOC_CRD_001", "Eliminate institutional hedging")
         retro_hits = count_and_log(RETROSPECTIVE_MARKERS, "NAR_PLT_010", "Remove neat retrospective closure")
+        retro_hits += count_and_log(MULTILINGUAL_RETROSPECTIVE, "NAR_PLT_010", "Remove neat retrospective closure")
 
         has_url = "https://" in low or "http://" in low
         years = re.findall(r"\b(?:18|19|20)\d{2}\b", text)
         fano = self._sentence_fano_factor(text)
-        quote_ratio = min(1.0, (text.count('"') * 18.0) / max(100.0, float(len(text))))
+        stats = _structural_stats(text)
+        quote_chars = sum(1 for c in text if c in '"“”「」')
+        quote_ratio = min(1.0, (quote_chars * 18.0) / max(100.0, float(len(text))))
         temp_jumps = sum(1 for k in ("years earlier", "before that shift", "in 19", "in 20") if k in low)
+        concrete_details = len(years) + min(4, int(stats["numeric_token_count"])) + (1 if has_url else 0)
+        repeated_stem_ratio = stats["repeated_stem_ratio"] if stats["sentence_count"] >= 3 and stats["repeated_stem_ratio"] >= 0.5 else 0.0
+        lexical_diversity = stats["unique_ratio"] if stats["word_count"] >= 12 else 0.55
+        has_question = any(c in text for c in "?¿？")
 
         x = [0.0] * DIM
         x[0] = min(1.0, 0.22 + som_hits * 0.28)
@@ -362,29 +527,30 @@ class OgmaEngine:
         x[2] = min(1.0, 0.08 + emo_hits * 0.14)
         x[3] = min(1.0, 0.24 + mor_hits * 0.32)
         x[4] = min(1.0, 0.26 + (mor_hits + conc_hits) * 0.24)
-        x[5] = min(1.0, 0.25 + (0.35 if "purpose of" in low or "meaning of" in low else 0.0))
-        x[6] = max(0.20, 0.78 - min(0.45, len(years) * 0.15 + temp_jumps * 0.15))
-        x[7] = min(1.0, 0.20 + min(0.55, len(years) * 0.16 + temp_jumps * 0.18))
+        x[5] = min(1.0, 0.25 + (0.35 if "purpose of" in low or "meaning of" in low or (cnt_hits > 0 and concrete_details == 0) else 0.0))
+        x[6] = max(0.20, 0.78 - min(0.45, concrete_details * 0.13 + temp_jumps * 0.15))
+        x[7] = min(1.0, 0.20 + min(0.55, concrete_details * 0.14 + temp_jumps * 0.18))
         x[8] = min(1.0, 0.25 + retro_hits * 0.32)
         x[9] = min(1.0, 0.20 + retro_hits * 0.34)
-        x[10] = min(1.0, 0.22 + temp_jumps * 0.24 + len(years) * 0.12)
-        x[11] = min(1.0, 0.28 + (0.38 if conc_hits == 0 and (len(years) > 0 or emo_hits > 0) else 0.0))
-        x[12] = min(1.0, 0.20 + len(years) * 0.18 + (0.25 if has_url else 0.0))
+        x[10] = min(1.0, 0.22 + temp_jumps * 0.24 + concrete_details * 0.12)
+        x[11] = min(1.0, 0.28 + (0.38 if conc_hits == 0 and (concrete_details > 0 or emo_hits > 0) else 0.0))
+        x[12] = min(1.0, 0.20 + concrete_details * 0.14 + (0.25 if has_url else 0.0))
         x[13] = min(1.0, 0.24 + hype_hits * 0.25)
-        x[14] = min(1.0, 0.32 + (0.35 if "?" in text or " you " in low else 0.0))
+        x[14] = min(1.0, 0.32 + (0.35 if has_question or " you " in low else 0.0))
         x[15] = min(1.0, 0.30 + emo_hits * 0.14 - mor_hits * 0.10)
         x[16] = min(1.0, 0.22 + pat_hits * 0.32)
         x[17] = min(1.0, 0.30 + quote_ratio * 0.50)
-        x[18] = min(1.0, 0.35 + min(0.45, len(re.findall(r"\b[A-Z][a-z]{2,}\b", text)) * 0.04))
+        capitalized = len(re.findall(r"\b[A-Z][a-z]{2,}\b", text))
+        x[18] = max(0.10, min(1.0, 0.20 + min(0.30, capitalized * 0.03) + lexical_diversity * 0.32 + stats["punctuation_variety"] * 0.02 - repeated_stem_ratio * 0.18))
         x[19] = 0.72 if (conc_hits == 0 and retro_hits == 0 and mor_hits == 0) else 0.16
         x[20] = min(1.0, 0.18 + conc_hits * 0.42)
-        x[21] = min(1.0, 0.20 + (0.65 if "key takeaways" in low or "in summary" in low else conc_hits * 0.30))
+        x[21] = min(1.0, 0.20 + (0.65 if "key takeaways" in low or "in summary" in low else conc_hits * 0.30) + repeated_stem_ratio * 0.20)
         x[22] = 0.15 if has_url else 0.86
-        x[23] = min(1.0, 0.16 + open_hits * 0.45)
-        x[24] = min(1.0, 0.28 + open_hits * 0.40)
+        x[23] = min(1.0, 0.16 + open_hits * 0.45 + repeated_stem_ratio * 0.22)
+        x[24] = min(1.0, 0.28 + open_hits * 0.40 + repeated_stem_ratio * 0.20)
         x[25] = min(1.0, 0.18 + min(0.75, hype_hits * 0.06 * scale))
         x[26] = min(1.0, 0.22 + hedge_hits * 0.28)
-        x[27] = min(1.0, 0.25 + len(years) * 0.22)
+        x[27] = min(1.0, 0.25 + concrete_details * 0.16)
         x[28] = min(1.0, 0.12 + cnt_hits * 0.32)
         x[29] = min(1.0, max(0.15, fano / 9.5))
         return x, fano, diags
@@ -393,12 +559,18 @@ class OgmaEngine:
         resolved = self.detect_domain(text) if domain == "auto" else domain
         raw, fano, diags = self._extract_raw_features(text)
         z = [(raw[j] - self.feat_mean[j]) / self.feat_std[j] for j in range(DIM)]
+        weights = [_domain_dimension_weight(str(resolved), j) for j in range(DIM)]
         k = min(25, max(1, len(self.reference_manifold_z)))
-        dists = sorted(math.sqrt(sum((z[j] - row[j]) ** 2 for j in range(DIM))) for row in self.reference_manifold_z)
+        dists = sorted(
+            math.sqrt(sum((z[j] - row[j]) ** 2 * weights[j] for j in range(DIM)))
+            for row in self.reference_manifold_z
+        )
         r25 = sum(dists[:k]) / k
-        less_eq = sum(1 for d in self.sorted_ref_knn_dists if d <= r25)
+        mean_weight = sum(weights) / DIM
+        normalized_r25 = r25 / math.sqrt(mean_weight)
+        less_eq = sum(1 for d in self.sorted_ref_knn_dists if d <= normalized_r25)
         pct = less_eq / max(1, len(self.sorted_ref_knn_dists))
-        proj = sum((z[j] - self.lda_midpoint[j]) * self.lda_weights[j] for j in range(DIM))
+        proj = sum((z[j] - self.lda_midpoint[j]) * self.lda_weights[j] * weights[j] for j in range(DIM))
         lda = 1.0 / (1.0 + math.exp(-0.65 * proj))
         if raw[0] > 0.60 or raw[28] > 0.55:
             model = "Anthropic Claude"
@@ -467,15 +639,19 @@ class OgmaEngine:
                 out = re.sub(re.escape(r), "paused at the doorway", out, flags=re.IGNORECASE)
         elif op == "BurstinessRhythmModulator":
             if OgmaEngine._sentence_fano_factor(out) < 4.5 and ", and " in out:
-                out = out.replace(", and ", ". Meanwhile, ", 1)
+                out = out.replace(", and ", ". Meanwhile, ")
         elif op == "ClaimPreservationVerifier":
             out = restore_dropped_anchors(out, baseline_anchors)
         return re.sub(r"  +", " ", out).strip()
 
     def surgical_auto_correct(self, text: str, domain: str = "auto") -> str:
+        resolved = self.detect_domain(text) if domain == "auto" else domain
         anchors = extract_fact_anchors(text)
+        pipeline = AdaptiveOperatorPipeline(resolved)
+        ordered = list(pipeline.active_stages)
+        ordered.extend(op for op in ALL_OPERATORS if op not in ordered)
         cur = text
-        for op in ALL_OPERATORS:
+        for op in ordered:
             cur = self.execute_operator(op, cur, anchors)
         return cur
 
@@ -784,6 +960,15 @@ def _execute_comprehensive_suite_on_engine(eng: OgmaEngine, so_path: Optional[st
     assert eng.detect_domain(ai_fic) in ("fiction", "hybrid")
     assert eng.detect_domain(ai_exp) == "expository"
     assert eng.detect_domain('She whispered "hello" in the architecture deployment guide https://example.com') == "hybrid"
+    spanish_chat = 'Hola equipo, ayer por la noche revisamos el despliegue y he visto que el cliente reportó "timeout error" dos veces. También comentaron "quick fix" pero la verdad es que tenemos que revisar los registros antes del viernes porque el servicio sigue lento.'
+    assert eng.detect_domain(spanish_chat) == "expository"
+    neutral = "In 2024, the team shipped the service after reviewing error logs and updating the configuration. No links were attached, though the notes mentioned several concrete edge cases."
+    assert abs(eng.analyze_and_correct(neutral, "fiction").human_discriminant_score - eng.analyze_and_correct(neutral, "expository").human_discriminant_score) > 1e-4
+    spanish_slop = "En el vertiginoso mundo digital de hoy, la arquitectura no se trata solo de velocidad, sino de confianza. Es importante señalar que las soluciones de vanguardia ofrecen resultados revolucionarios. En conclusión, estos puntos clave demuestran un testimonio del poder de la innovación."
+    spanish_human = "Ayer se cayó el nodo principal a las 03:14 UTC (2024). ¿Viste los logs? Revisamos 42 peticiones fallidas en https://status.example.org/incidente-7 y documentamos por qué el disco se llenó."
+    assert not eng.analyze_and_correct(spanish_slop, "expository").passes_human_shape_gate
+    assert eng.analyze_and_correct(spanish_human, "expository").human_discriminant_score > eng.analyze_and_correct(spanish_slop, "expository").human_discriminant_score + 0.15
+    assert OgmaEngine._sentence_fano_factor("短い。昨日はデータベースの接続プールが枯渇してしまい、深夜二時から障害対応に追われた。直った！") != 1.2
     for m_txt in (
         "Her voice was barely a whisper.", "She finally found peace, reminding us all that hope lives.",
         "In conclusion, key takeaways:", "This cutting-edge revolutionary system.", "Under flickering fluorescent lights.",
