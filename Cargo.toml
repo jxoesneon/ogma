@@ -22,6 +22,9 @@ crate-type = ["rlib", "cdylib", "staticlib"]
 name = "ogma"
 path = "src/main.rs"
 
+[profile.test]
+opt-level = 2
+
 [profile.release]
 opt-level = 3
 lto = "fat"
