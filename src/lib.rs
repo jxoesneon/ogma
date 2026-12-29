@@ -3638,9 +3638,15 @@ pub unsafe extern "C" fn ogma_engine_free_str(s_ptr: *mut c_char) {
 }
 
 pub fn main() {
+    use std::io::{IsTerminal, Read};
+
     let engine = OgmaEngine::default();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    println!("{}", run_cli_args(&engine, &args, ""));
+    let mut stdin_input = String::new();
+    if !std::io::stdin().is_terminal() {
+        let _ = std::io::stdin().read_to_string(&mut stdin_input);
+    }
+    println!("{}", run_cli_args(&engine, &args, &stdin_input));
 }
 
 #[cfg(test)]
