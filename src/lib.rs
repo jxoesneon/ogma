@@ -23,6 +23,16 @@ pub const MAX_DIAGNOSTICS_PER_FEATURE: usize = 16;
 pub const HEATMAP_WINDOW_WORDS: usize = 350;
 pub const HEATMAP_STRIDE_WORDS: usize = 175;
 pub const MATTR_WINDOW_WORDS: usize = 100;
+pub const BIGRAM_WINDOW_WORDS: usize = 200;
+
+/// Slop-phrase dimensions anchored to `prof.human_mean[j]` when hits == 0.
+/// Attenuated in observation weighting so clean machine prose does not receive
+/// 16 full-strength human votes purely from cliché absence.
+const SLOP_DIM_MASK: [bool; DIM] = [
+    true, true, false, true, true, true, false, false, true, true, false, false, false, true,
+    false, false, true, false, false, false, true, true, false, true, true, true, true, false,
+    true, false,
+];
 
 /// Default / Expository reference manifold means (backward-compatible export).
 pub const HUMAN_MEAN: [f64; DIM] = [
@@ -1465,11 +1475,83 @@ fn language_hint(text: &str) -> LanguageHint {
     }
 }
 
+fn is_list_ordinal_segment(seg: &str) -> bool {
+    let clean = seg
+        .trim_start_matches(['-', '*', '•'])
+        .trim_start();
+    if !clean.is_empty() && clean.len() <= 3 && clean.bytes().all(|b| b.is_ascii_digit()) {
+        return true;
+    }
+    if clean.as_bytes().get(..4).is_some_and(|b| b.eq_ignore_ascii_case(b"step")) {
+        let rest = &clean[4..];
+        if rest.chars().next().is_some_and(|c| c.is_whitespace()) {
+            let digits = rest.trim_start();
+            return !digits.is_empty()
+                && digits.len() <= 3
+                && digits.bytes().all(|b| b.is_ascii_digit());
+        }
+    }
+    false
+}
+
+fn is_abbreviation_segment(seg: &str) -> bool {
+    let Some(last) = seg.split_whitespace().last() else {
+        return false;
+    };
+    let clean = last
+        .trim_start_matches(['(', '[', '"', '\'', '“', '‘'])
+        .to_ascii_lowercase();
+    matches!(
+        clean.as_str(),
+        "dr" | "mr"
+            | "mrs"
+            | "ms"
+            | "prof"
+            | "st"
+            | "vs"
+            | "etc"
+            | "eg"
+            | "e.g"
+            | "ie"
+            | "i.e"
+            | "fig"
+            | "eq"
+            | "sec"
+            | "no"
+            | "vol"
+            | "al"
+    )
+}
+
 fn split_sentences(text: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut start = 0usize;
     for (idx, ch) in text.char_indices() {
         if matches!(ch, '.' | '!' | '?' | '。' | '！' | '？') {
+            if ch == '.' {
+                let prev_digit = text[..idx]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_ascii_digit());
+                let next_char = text[idx + 1..].chars().next();
+                // Skip decimals/versions (e.g. 3.14, v2.0).
+                if prev_digit && next_char.is_some_and(|c| c.is_ascii_digit()) {
+                    continue;
+                }
+                // Skip URLs/domains/filenames (e.g. example.org, main.tex).
+                if let Some(nc) = next_char {
+                    if !nc.is_whitespace()
+                        && !matches!(nc, '"' | '\'' | ')' | ']' | '”' | '’')
+                    {
+                        continue;
+                    }
+                }
+                let seg = text[start..idx].trim();
+                // Skip list ordinals (e.g. "1.", "Step 1.") and common abbreviations.
+                if is_list_ordinal_segment(seg) || is_abbreviation_segment(seg) {
+                    continue;
+                }
+            }
             let end = idx + ch.len_utf8();
             let sentence = text[start..end].trim();
             if !sentence.is_empty() {
@@ -1483,6 +1565,62 @@ fn split_sentences(text: &str) -> Vec<&str> {
         out.push(tail);
     }
     out
+}
+
+fn compute_windowed_bigram_ratio(words: &[String], window: usize) -> f64 {
+    if words.len() < 10 {
+        return 0.85;
+    }
+    let pairs = words.len() - 1;
+    let win = window.min(pairs).max(1);
+    let mut counts: HashMap<(&str, &str), usize> = HashMap::with_capacity(win);
+    for i in 0..win {
+        *counts
+            .entry((words[i].as_str(), words[i + 1].as_str()))
+            .or_insert(0) += 1;
+    }
+    let mut sum_ratios = counts.len() as f64 / win as f64;
+    let windows = pairs - win + 1;
+    for i in win..pairs {
+        let out_pair = (words[i - win].as_str(), words[i - win + 1].as_str());
+        if let Some(c) = counts.get_mut(&out_pair) {
+            *c -= 1;
+            if *c == 0 {
+                counts.remove(&out_pair);
+            }
+        }
+        *counts
+            .entry((words[i].as_str(), words[i + 1].as_str()))
+            .or_insert(0) += 1;
+        sum_ratios += counts.len() as f64 / win as f64;
+    }
+    sum_ratios / windows as f64
+}
+
+fn is_list_line(line: &str) -> bool {
+    let t = line.trim_start();
+    if t.is_empty() {
+        return false;
+    }
+    if t.starts_with('-') || t.starts_with('*') || t.starts_with('•') {
+        return true;
+    }
+    let digit_len = t.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if (1..=3).contains(&digit_len) {
+        if let Some(next) = t.as_bytes().get(digit_len) {
+            if matches!(next, b'.' | b')') {
+                return true;
+            }
+        }
+    }
+    if t.as_bytes().get(..4).is_some_and(|b| b.eq_ignore_ascii_case(b"step")) {
+        let rest = &t[4..];
+        if rest.chars().next().is_some_and(|c| c.is_whitespace()) {
+            let digits = rest.trim_start();
+            return digits.bytes().next().is_some_and(|b| b.is_ascii_digit());
+        }
+    }
+    false
 }
 
 fn sentence_length_units(sentence: &str) -> f64 {
@@ -1530,7 +1668,10 @@ fn compute_mattr(words: &[String], window: usize) -> f64 {
 struct TextStructure {
     word_count: usize,
     mattr: f64,
+    bigram_ratio: f64,
     repeated_stem_ratio: f64,
+    starter_concentration: f64,
+    list_line_rate: f64,
     punctuation_variety: usize,
     numeric_token_count: usize,
     sentence_count: usize,
@@ -1540,16 +1681,24 @@ fn structural_stats(text: &str) -> TextStructure {
     let words = unicode_words(text);
     let word_count = words.len();
     let mattr = compute_mattr(&words, MATTR_WINDOW_WORDS);
+    let bigram_ratio = compute_windowed_bigram_ratio(&words, BIGRAM_WINDOW_WORDS);
     let sentences = split_sentences(text);
     let mut stems: HashMap<String, usize> = HashMap::new();
+    let mut starters: HashMap<String, usize> = HashMap::new();
     for sentence in &sentences {
-        let stem = unicode_words(sentence)
-            .into_iter()
-            .take(3)
-            .collect::<Vec<_>>()
-            .join(" ");
+        let s_words = unicode_words(sentence);
+        let stem = s_words.iter().take(3).cloned().collect::<Vec<_>>().join(" ");
         if !stem.is_empty() {
             *stems.entry(stem).or_insert(0) += 1;
+        }
+        let starter: String = sentence
+            .chars()
+            .skip_while(|c| !c.is_alphabetic())
+            .take_while(|c| c.is_alphabetic())
+            .flat_map(|c| c.to_lowercase())
+            .collect();
+        if !starter.is_empty() {
+            *starters.entry(starter).or_insert(0) += 1;
         }
     }
     let max_stem = stems.values().copied().max().unwrap_or(0);
@@ -1558,6 +1707,14 @@ fn structural_stats(text: &str) -> TextStructure {
     } else {
         0.0
     };
+    let max_starter = starters.values().copied().max().unwrap_or(0);
+    let starter_concentration = if sentences.len() >= 4 {
+        max_starter as f64 / sentences.len() as f64
+    } else {
+        0.0
+    };
+    let list_lines = text.lines().filter(|l| is_list_line(l)).count();
+    let list_line_rate = list_lines as f64 * 1000.0 / word_count.max(1) as f64;
     let punctuation_variety = text
         .chars()
         .filter(|c| {
@@ -1588,7 +1745,10 @@ fn structural_stats(text: &str) -> TextStructure {
     TextStructure {
         word_count,
         mattr,
+        bigram_ratio,
         repeated_stem_ratio,
+        starter_concentration,
+        list_line_rate,
         punctuation_variety,
         numeric_token_count,
         sentence_count: sentences.len(),
@@ -2967,10 +3127,15 @@ impl OgmaEngine {
         raw[16] = slop_rate_score(prof.human_mean[16], pat_hits, wc, 5.0);
         // NAR_STR_018 (raw[17]): dialogue quote-pair density per 1k words (never saturates on count).
         raw[17] = (0.18 + (quote_pairs_rate / 75.0).min(1.0) * 0.76).clamp(0.15, 0.94);
-        raw[18] = (0.18
+        let bigram_term = ((stats.bigram_ratio - 0.65) / 0.30).clamp(0.0, 1.0);
+        let starter_penalty = ((stats.starter_concentration - 0.16) * 1.4).max(0.0);
+        let list_penalty = (stats.list_line_rate / 45.0).min(0.35);
+        let lex_punct = (0.18
             + lexical_diversity * 0.56
             + (stats.punctuation_variety as f64 / 12.0).min(1.0) * 0.18
             - formulaic_repetition * 0.28)
+            .clamp(0.10, 0.96);
+        raw[18] = (0.55 * lex_punct + 0.45 * bigram_term - starter_penalty * 0.35)
             .clamp(0.10, 0.96);
         let closure_hits = conc_hits + retro_hits + mor_hits;
         let has_trailing_question = text.trim_end().ends_with('?')
@@ -2981,7 +3146,9 @@ impl OgmaEngine {
         .clamp(0.10, 0.90);
         raw[20] = slop_rate_score(prof.human_mean[20], conc_hits, wc, 4.0);
         raw[21] = (slop_rate_score(prof.human_mean[21], conc_hits, wc, 4.0)
-            + formulaic_repetition * 0.40)
+            + formulaic_repetition * 0.40
+            + list_penalty
+            + starter_penalty * 0.50)
             .clamp(0.0, 1.0);
         raw[22] = if url_count > 0 {
             (0.25 - (url_rate / 10.0).min(0.18)).clamp(0.07, 0.28)
@@ -2994,7 +3161,9 @@ impl OgmaEngine {
             + formulaic_repetition * 0.38)
             .clamp(0.0, 1.0);
         raw[24] = (slop_rate_score(prof.human_mean[24], open_hits, wc, 4.0)
-            + formulaic_repetition * 0.35)
+            + formulaic_repetition * 0.35
+            + list_penalty * 0.70
+            + starter_penalty * 0.40)
             .clamp(0.0, 1.0);
         raw[25] = slop_rate_score(prof.human_mean[25], hype_hits, wc, 6.0);
         raw[26] = slop_rate_score(prof.human_mean[26], hedge_hits, wc, 5.0);
@@ -3008,36 +3177,56 @@ impl OgmaEngine {
             z[j] = (raw[j] - manifold.feat_mean[j]) / manifold.feat_std[j];
         }
         let mut weights = [1.0; DIM];
-        for (j, weight) in weights.iter_mut().enumerate() {
-            *weight = domain_dimension_weight(resolved, j);
+        let mut eff_weights = [1.0; DIM];
+        for j in 0..DIM {
+            weights[j] = domain_dimension_weight(resolved, j);
+            eff_weights[j] = if SLOP_DIM_MASK[j] {
+                if (raw[j] - prof.human_mean[j]).abs() < 1e-6 {
+                    weights[j] * 0.10
+                } else {
+                    weights[j] * 1.35
+                }
+            } else if j == 29 {
+                weights[j] * 2.2
+            } else if j == 18 {
+                weights[j] * 1.6
+            } else {
+                weights[j]
+            };
         }
         let weighted_distance = |row: &[f64; DIM]| -> f64 {
             z.iter()
                 .zip(row.iter())
                 .enumerate()
-                .map(|(j, (a, b))| (a - b).powi(2) * weights[j])
+                .map(|(j, (a, b))| (a - b).powi(2) * eff_weights[j])
                 .sum::<f64>()
                 .sqrt()
         };
-        let mut dists: Vec<f64> = manifold
-            .reference_manifold_z
+        let n_human = 100usize.min(manifold.reference_manifold_z.len());
+        let mut human_dists: Vec<f64> = manifold.reference_manifold_z[..n_human]
             .iter()
             .map(weighted_distance)
             .collect();
-        dists.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        let r25 = dists.iter().take(25).sum::<f64>() / 25.0;
+        human_dists.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let d_human = human_dists.iter().take(25).sum::<f64>()
+            / human_dists.len().clamp(1, 25) as f64;
 
-        let mean_weight = weights.iter().sum::<f64>() / DIM as f64;
-        let normalized_r25 = r25 / mean_weight.sqrt();
-        let less_eq = manifold
-            .sorted_ref_knn_dists
+        let mut ai_dists: Vec<f64> = manifold.reference_manifold_z[n_human..]
             .iter()
-            .filter(|d| **d <= normalized_r25)
-            .count();
-        let raw_pct = (less_eq as f64) / (manifold.sorted_ref_knn_dists.len().max(1) as f64);
+            .map(weighted_distance)
+            .collect();
+        ai_dists.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let d_ai =
+            ai_dists.iter().take(25).sum::<f64>() / ai_dists.len().clamp(1, 25) as f64;
+
+        let r25 = d_ai;
+        let rel_margin = (d_ai - d_human) / (d_ai + d_human).max(1e-6);
+        let raw_pct = 1.0 / (1.0 + (-9.0 * (rel_margin + 0.08)).exp());
         let proj: f64 = (0..DIM)
-            .map(|j| (z[j] - manifold.lda_midpoint[j]) * manifold.lda_weights[j] * weights[j])
+            .map(|j| (z[j] - manifold.lda_midpoint[j]) * manifold.lda_weights[j] * eff_weights[j])
             .sum();
+        let eff_w_sum: f64 = eff_weights.iter().sum();
+        let norm_proj = proj / (eff_w_sum / DIM as f64).max(1e-6).sqrt();
         let (sufficiency, sufficiency_reason) = classify_prose_sufficiency(wc);
         // Empirical-Bayes shrinkage toward neutral 0.5 on insufficient (<100-word) samples so
         // tiny wrappers cannot inflate to 0.85+ solely from zero-hit defaults.
@@ -3046,7 +3235,7 @@ impl OgmaEngine {
         } else {
             1.0
         };
-        let lda = 1.0 / (1.0 + (-0.65 * proj * sample_conf).exp());
+        let lda = 1.0 / (1.0 + (-0.55 * norm_proj * sample_conf).exp());
         let pct = if wc < BORDERLINE_MIN_WORDS {
             0.5 + (raw_pct - 0.5) * sample_conf
         } else {
@@ -4727,6 +4916,7 @@ mod tests {
 
         let mut fiction_count = 0usize;
         let mut str_018_vals = Vec::new();
+        let mut rarity_vals = Vec::new();
         let mut dim_sets: Vec<HashSet<i64>> = vec![HashSet::new(); DIM];
         for path in &chapters {
             let text = std::fs::read_to_string(path).unwrap();
@@ -4743,6 +4933,7 @@ mod tests {
             assert_eq!(rep.sufficiency, ProseSufficiency::Sufficient);
             assert!(!rep.window_scores.is_empty());
             str_018_vals.push(rep.raw_features[17]);
+            rarity_vals.push(rep.rarity_percentile);
             for (j, &v) in rep.raw_features.iter().enumerate() {
                 dim_sets[j].insert((v * 1000.0).round() as i64);
             }
@@ -4771,10 +4962,19 @@ mod tests {
         let min_018 = str_018_vals.iter().copied().fold(1.0f64, f64::min);
         let max_018 = str_018_vals.iter().copied().fold(0.0f64, f64::max);
         let uniq_018 = dim_sets[17].len();
+        let uniq_rarity: HashSet<i64> = rarity_vals
+            .iter()
+            .map(|r| (r * 1000.0).round() as i64)
+            .collect();
         let varying_dims = dim_sets.iter().filter(|s| s.len() > 1).count();
         println!(
-            "[IRON_ATLAS] fiction={}/32 | varying_dims={}/30 | NAR_STR_018=[{:.3}..{:.3}] uniq={}",
-            fiction_count, varying_dims, min_018, max_018, uniq_018
+            "[IRON_ATLAS] fiction={}/32 | varying_dims={}/30 | NAR_STR_018=[{:.3}..{:.3}] uniq={} | uniq_rarity={}",
+            fiction_count,
+            varying_dims,
+            min_018,
+            max_018,
+            uniq_018,
+            uniq_rarity.len()
         );
         assert!(
             max_018 < 0.99 && uniq_018 >= 15,
@@ -4783,9 +4983,27 @@ mod tests {
             uniq_018
         );
         assert!(
+            uniq_rarity.len() >= 15,
+            "class-contrastive rarity must vary across chapters (uniq_rarity={})",
+            uniq_rarity.len()
+        );
+        assert!(
             varying_dims >= 15,
             "Expected >=15 varying dimensions across 32 chapters (got {})",
             varying_dims
+        );
+    }
+
+    #[test]
+    fn wave3_split_sentences_skips_list_ordinals_decimals_and_urls() {
+        let sample = "1. Mix flour in 3.14 cups from https://example.org. 2. Bake at 350 degrees with Dr. Lee, e.g. carefully.";
+        let sents = split_sentences(sample);
+        assert_eq!(
+            sents.len(),
+            2,
+            "expected exactly 2 real sentences, got {}: {:?}",
+            sents.len(),
+            sents
         );
     }
 }
